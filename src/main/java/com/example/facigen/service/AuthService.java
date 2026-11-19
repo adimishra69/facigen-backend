@@ -152,7 +152,7 @@ AuthService {
         );
 
         return new RegisterResponse(
-                "New OTP sent to your email. It is valid for 3 minutes."
+                "New OTP sent to your email. It is valid for 1 minutes."
         );
     }
 
