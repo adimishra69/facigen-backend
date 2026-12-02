@@ -13,4 +13,4 @@ public class FacigenApplication {
 
 }
 
-//"C:\Users\Aditya\AppData\Local\Postman\app-12.25.7\Postman.exe" --disable-gpu --disable-gpu-compositing --in-process-gpu
+//&"C:\Users\Aditya\AppData\Local\Postman\app-12.25.7\Postman.exe" --disable-gpu --disable-gpu-compositing --in-process-gpu

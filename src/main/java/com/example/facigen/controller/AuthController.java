@@ -4,6 +4,8 @@ import com.example.facigen.dto.*;
 import com.example.facigen.service.AuthService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @CrossOrigin
@@ -110,4 +112,23 @@ public class AuthController {
         return authService.refresh(refreshToken);
     }
 
+
+    @PostMapping("/validate-session")
+    public ResponseEntity<SessionValidationResponse> validateSession(
+            @RequestHeader(value = "Authorization", required = false)
+            String authorization
+    ) {
+
+        if (authorization == null || !authorization.startsWith("Bearer ")) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(new SessionValidationResponse(
+                            false,
+                            "Session ID is missing or invalid"
+                    ));
+        }
+
+        String sessionId = authorization.substring(7);
+
+        return authService.validateSession(sessionId);
+    }
 }

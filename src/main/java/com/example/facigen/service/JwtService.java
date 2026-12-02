@@ -38,7 +38,7 @@ public class JwtService {
                 .expiration(
                         new Date(
                                 System.currentTimeMillis()
-                                        + 30 * 60 * 1000
+                                        + 10 * 60 * 1000
                         )
                 )
                 .signWith(secretKey)

@@ -46,4 +46,5 @@ public class PendingRegistration {
 
     @Column(nullable = false)
     private LocalDateTime otpExpiresAt;
+
 }

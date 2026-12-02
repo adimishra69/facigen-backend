@@ -4,17 +4,20 @@ import com.example.facigen.Entity.PendingEmailChange;
 import com.example.facigen.Entity.PendingRegistration;
 import com.example.facigen.Entity.UserSession;
 import com.example.facigen.dto.*;
+import com.example.facigen.Exception.OtpVerificationException;
 import com.example.facigen.model.Role;
 import com.example.facigen.Entity.User;
 import com.example.facigen.repository.PendingEmailChangeRepository;
 import com.example.facigen.repository.PendingRegistrationRepository;
 import com.example.facigen.repository.UserRepository;
 import com.example.facigen.repository.UserSessionRepository;
+import com.example.facigen.Service.OtpRateLimitService;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -29,8 +32,10 @@ AuthService {
     private final EmailService emailService;
     private final UserSessionRepository userSessionRepository;
     private final PendingEmailChangeRepository pendingEmailChangeRepository;
+    private final OtpRateLimitService otpRateLimitService;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+
 
     public RegisterResponse register(RegisterRequest request) {
 
@@ -45,7 +50,6 @@ AuthService {
         Role role;
         LocalDateTime now = LocalDateTime.now();
 
-
         try {
             role = Role.valueOf(request.getRole().toUpperCase());
         } catch (IllegalArgumentException e) {
@@ -59,22 +63,13 @@ AuthService {
                         .findByEmail(request.getEmail())
                         .orElseGet(PendingRegistration::new);
 
-        boolean existingOtpStillValid =
-                pendingRegistration.getId() != null
-                        && pendingRegistration.getOtpExpiresAt() != null
-                        && now.isBefore(pendingRegistration.getOtpExpiresAt())
-                        && pendingRegistration.getFailedAttempts() < 5;
 
-        if (existingOtpStillValid) {
-            throw new RuntimeException(
-                    "An OTP is already active. Please verify it or wait until it expires."
-            );
-        }
 
+        // NEW: Apply the shared OTP sending limit
+        otpRateLimitService.checkAndRecordRequest(request.getEmail());
 
         String encodedPassword =
                 passwordEncoder.encode(request.getPassword());
-
 
         SecureRandom secureRandom = new SecureRandom();
 
@@ -93,10 +88,9 @@ AuthService {
         pendingRegistration.setFailedAttempts(0);
 
         pendingRegistration.setCreatedAt(now);
-        pendingRegistration.setOtpExpiresAt(now.plusMinutes(1));
+        pendingRegistration.setOtpExpiresAt(now.plusMinutes(3));
 
         pendingRegistrationRepository.save(pendingRegistration);
-
 
         emailService.sendRegistrationOtpEmail(
                 request.getEmail(),
@@ -107,6 +101,8 @@ AuthService {
                 "OTP sent to your email. Please verify your email."
         );
     }
+
+
     public RegisterResponse resendOtp(ResendOtpRequest request) {
 
         PendingRegistration pendingRegistration =
@@ -118,14 +114,9 @@ AuthService {
                         );
 
         LocalDateTime now = LocalDateTime.now();
-        if (pendingRegistration.getCreatedAt()
-                .plusSeconds(60)
-                .isAfter(now)) {
 
-            throw new RuntimeException(
-                    "Please wait 60 seconds before requesting a new OTP"
-            );
-        }
+        // NEW: Same shared OTP sending limit
+        otpRateLimitService.checkAndRecordRequest(request.getEmail());
 
         SecureRandom secureRandom = new SecureRandom();
 
@@ -134,12 +125,12 @@ AuthService {
                 secureRandom.nextInt(1000000)
         );
 
-
         pendingRegistration.setOtp(passwordEncoder.encode(otp));
         pendingRegistration.setFailedAttempts(0);
+
         pendingRegistration.setCreatedAt(now);
         pendingRegistration.setOtpExpiresAt(
-                now.plusMinutes(1)
+                now.plusMinutes(3)
         );
 
         pendingRegistrationRepository.save(
@@ -152,16 +143,10 @@ AuthService {
         );
 
         return new RegisterResponse(
-                "New OTP sent to your email. It is valid for 1 minutes."
+                "New OTP sent to your email. It is valid for 3 minutes."
         );
     }
 
-    public class OtpVerificationException extends RuntimeException {
-
-        public OtpVerificationException(String message) {
-            super(message);
-        }
-    }
 
     @Transactional(noRollbackFor = OtpVerificationException.class)
     public RegisterResponse verifyRegistration(
@@ -174,24 +159,34 @@ AuthService {
                                 new RuntimeException("Registration not found")
                         );
 
+        if (request.getOtp() == null ||
+                !request.getOtp().matches("\\d{6}")) {
+
+            throw new OtpVerificationException(
+                    "OTP_INVALID",
+                    "OTP must be exactly 6 digits."
+            );
+        }
+
         // 1. Check OTP expiry
         if (!LocalDateTime.now().isBefore(
                 pendingRegistration.getOtpExpiresAt()
         )) {
 
             throw new OtpVerificationException(
-                    "OTP expired"
+                    "OTP_EXPIRED",
+                    "OTP has expired. Please request a new OTP."
             );
         }
 
         // 2. Check maximum attempts
-        if (pendingRegistration.getFailedAttempts() >= 5) {
-
+        if (pendingRegistration.getFailedAttempts() >= 3) {
             pendingRegistrationRepository.deleteByEmail(
                     request.getEmail()
             );
 
             throw new OtpVerificationException(
+                    "OTP_ATTEMPTS_EXCEEDED",
                     "Maximum OTP attempts exceeded. Please register again."
             );
         }
@@ -205,13 +200,14 @@ AuthService {
             int attempts = pendingRegistration.getFailedAttempts() + 1;
 
             // Fifth incorrect attempt
-            if (attempts >= 5) {
+            if (attempts >= 3) {
 
                 pendingRegistrationRepository.deleteByEmail(
                         request.getEmail()
                 );
 
                 throw new OtpVerificationException(
+                        "OTP_ATTEMPTS_EXCEEDED",
                         "Maximum OTP attempts exceeded. Please register again."
                 );
             }
@@ -222,8 +218,8 @@ AuthService {
             pendingRegistrationRepository.save(pendingRegistration);
 
             throw new OtpVerificationException(
-                    "Invalid OTP. " + (5 - attempts) +
-                            " attempts remaining."
+                    "OTP_INVALID",
+                    "Invalid OTP. " + (3 - attempts) + " attempts remaining."
             );
         }
 
@@ -565,8 +561,8 @@ AuthService {
                         );
 
         // Check server-side session expiry
-        if (LocalDateTime.now()
-                .isAfter(session.getExpiresAt())) {
+        if (!LocalDateTime.now()
+                .isBefore(session.getExpiresAt())) {
 
             userSessionRepository.delete(session);
 
@@ -597,7 +593,43 @@ AuthService {
     }
 
 
+    public ResponseEntity<SessionValidationResponse> validateSession(String sessionId) {
 
+        boolean valid = false;
 
+        if (sessionId != null && !sessionId.isBlank()) {
+
+            UserSession session = userSessionRepository
+                    .findBySessionToken(sessionId)
+                    .orElse(null);
+
+            if (session != null) {
+
+                if (session.getExpiresAt() != null &&
+                        LocalDateTime.now().isBefore(session.getExpiresAt())) {
+
+                    valid = true;
+
+                } else {
+                    userSessionRepository.delete(session);
+                }
+            }
+        }
+
+        if (!valid) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(new SessionValidationResponse(
+                            false,
+                            "Session is invalid or expired"
+                    ));
+        }
+
+        return ResponseEntity.ok(
+                new SessionValidationResponse(
+                        true,
+                        "Session is valid"
+                )
+        );
+    }
 }
 
